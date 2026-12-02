@@ -1,84 +1,121 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CreateCommerceCaseRequest } from "pcp-server-nodejs-sdk";
 import { z } from "zod";
-import { PcpClient } from "../pcp/client.js";
-import { CommerceCaseApiClient } from "pcp-server-nodejs-sdk";
-import { buildCommerceCasesQuery } from "../pcp/query-builder.js";
+import { assertNoRawCardData, ok, ToolContext, writeTool } from "./common.js";
+import { amountOfMoney, cartItem, checkoutReferences, customer, id, paymentMethodSpecificInput, paymentReferences, shipping } from "./schemas.js";
+import { compactCustomer, prune } from "../pcp/format.js";
 
-function textResult(data: unknown) {
-    return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
+/** Checkout payload shared by create_commerce_case and create_checkout. */
+export const checkoutInput = {
+    amountOfMoney: amountOfMoney
+        .optional()
+        .describe("Checkout total in cents. Omit to let PCP calculate it from the cart (productPrice x quantity)."),
+    references: checkoutReferences.optional(),
+    shipping: shipping.optional(),
+    items: z.array(cartItem).optional().describe("Shopping cart. Required for Order Management (deliver/return per item)."),
+    autoExecuteOrder: z
+        .boolean()
+        .default(false)
+        .describe("true = immediately execute the payment (requires paymentMethodSpecificInput and orderReferences)"),
+    paymentMethodSpecificInput: paymentMethodSpecificInput.optional(),
+    orderReferences: paymentReferences.optional().describe("Payment references, needed with autoExecuteOrder"),
+};
+
+type CheckoutArgs = {
+    amountOfMoney?: { amount: number; currencyCode: string };
+    references?: { merchantReference?: string; merchantShopReference?: string };
+    shipping?: unknown;
+    items?: unknown[];
+    autoExecuteOrder: boolean;
+    paymentMethodSpecificInput?: unknown;
+    orderReferences?: { merchantReference: string; descriptor?: string; merchantParameters?: string };
+};
+
+export function buildCheckoutRequest(a: CheckoutArgs) {
+    assertNoRawCardData(a.paymentMethodSpecificInput);
+    const wantsOrder = a.autoExecuteOrder || a.paymentMethodSpecificInput || a.orderReferences;
+    return prune({
+        amountOfMoney: a.amountOfMoney,
+        references: a.references,
+        shipping: a.shipping,
+        shoppingCart: a.items ? { items: a.items } : undefined,
+        autoExecuteOrder: a.autoExecuteOrder || undefined,
+        orderRequest: wantsOrder
+            ? {
+                  orderType: "FULL",
+                  orderReferences: a.orderReferences,
+                  paymentMethodSpecificInput: a.paymentMethodSpecificInput,
+              }
+            : undefined,
+    }) as never;
 }
 
-export function registerCommerceCaseTools(server: McpServer, pcpClient: PcpClient): void {
-    server.registerTool(
-        "list_commerce_cases",
-        {
-            description:
-                "List commerce cases for the configured merchant. Returns an array of commerce cases. " +
-                "IMPORTANT: Always set 'size' to limit results (e.g. size=10). Without 'size', ALL cases are returned which can be very large. " +
-                "Results are returned in no guaranteed order. " +
-                "Use date filters (fromDate/toDate) in ISO 8601 format (current date: " + new Date().toISOString() + ") to narrow results. " +
-                "Example: to get recent cases, set fromDate to a recent date and size to a small number. " +
-                "To find a specific commerce case by ID, prefer 'get_commerce_case' instead.",
-            inputSchema: {
-                offset: z.number().optional().describe("Pagination offset (0-based)"),
-                size: z.number().optional().describe("Max number of results to return"),
-                fromDate: z.string().optional().describe("Start date filter (ISO 8601, e.g. 2025-01-01T00:00:00Z)"),
-                toDate: z.string().optional().describe("End date filter (ISO 8601)"),
-                commerceCaseId: z.string().optional().describe("Filter by commerce case ID"),
-                merchantReference: z.string().optional().describe("Filter by merchant reference"),
-                merchantCustomerId: z.string().optional().describe("Filter by merchant customer ID"),
-                includeCheckoutStatus: z.array(z.string()).optional().describe("Filter by checkout statuses (e.g. OPEN, COMPLETED, CANCELLED)"),
-                includePaymentChannel: z.array(z.string()).optional().describe("Filter by payment channels (e.g. ECOMMERCE, POS)"),
-            },
-        },
-        async (params) => {
-            const api = new CommerceCaseApiClient(pcpClient.config);
-            const hasFilters = Object.values(params).some((v) => v !== undefined);
-            const query = hasFilters ? buildCommerceCasesQuery(params) : undefined;
-            const result = await api.getCommerceCasesRequest(pcpClient.merchantId, query);
-            return textResult(result);
-        },
-    );
+export function registerCommerceCaseTools(server: McpServer, ctx: ToolContext): void {
+    const { pcp } = ctx;
 
-    server.registerTool(
-        "get_commerce_case",
-        {
-            description: "Get a single commerce case by its ID.",
-            inputSchema: { commerceCaseId: z.string().describe("The commerce case ID") },
-        },
-        async ({ commerceCaseId }) => {
-            const api = new CommerceCaseApiClient(pcpClient.config);
-            const result = await api.getCommerceCaseRequest(pcpClient.merchantId, commerceCaseId);
-            return textResult(result);
-        },
-    );
-
-    server.registerTool(
+    writeTool(
+        server,
+        ctx,
         "create_commerce_case",
         {
-            description: "Create a new commerce case.",
-            inputSchema: { body: z.string().describe("JSON body for CreateCommerceCaseRequest") },
+            title: "Create commerce case",
+            description:
+                "Creates a commerce case (customer context), optionally together with its first checkout. " +
+                "Typical flow: create_commerce_case (with checkout) -> create_order or create_payment -> deliver_order.",
+            inputSchema: {
+                merchantReference: z.string().max(40).optional().describe("Your reference for the case, e.g. customer or basket id"),
+                customer: customer.optional(),
+                checkout: z.object(checkoutInput).optional().describe("Optional first checkout"),
+            },
+            annotations: { destructiveHint: false },
         },
-        async ({ body }) => {
-            const api = new CommerceCaseApiClient(pcpClient.config);
-            const result = await api.createCommerceCaseRequest(pcpClient.merchantId, JSON.parse(body));
-            return textResult(result);
+        async ({ merchantReference, customer, checkout }) => {
+            const body: CreateCommerceCaseRequest = prune({
+                merchantReference,
+                customer: customer as never,
+                checkout: checkout ? buildCheckoutRequest(checkout) : undefined,
+            });
+            const result = await pcp.commerceCases.createCommerceCaseRequest(pcp.merchantId, body);
+            const co = result.checkout;
+            return ok(
+                prune({
+                    commerceCaseId: result.commerceCaseId,
+                    merchantReference: result.merchantReference,
+                    customer: compactCustomer(result.customer),
+                    checkout: co
+                        ? {
+                              checkoutId: co.checkoutId,
+                              status: co.checkoutStatus,
+                              amount: co.amountOfMoney,
+                              allowedPaymentActions: co.allowedPaymentActions,
+                              items: (co.shoppingCart?.items ?? []).map((i) => ({
+                                  id: i.orderLineDetails?.id,
+                                  name: i.orderLineDetails?.productName ?? i.invoiceData?.description,
+                                  quantity: i.orderLineDetails?.quantity,
+                              })),
+                              paymentStatus: co.paymentResponse?.payment?.status,
+                              redirectUrl: co.paymentResponse?.merchantAction?.redirectData?.redirectURL,
+                              error: co.errorResponse?.errors,
+                          }
+                        : undefined,
+                }),
+            );
         },
     );
 
-    server.registerTool(
+    writeTool(
+        server,
+        ctx,
         "update_commerce_case",
         {
-            description: "Update (patch) an existing commerce case.",
-            inputSchema: {
-                commerceCaseId: z.string(),
-                body: z.string().describe("JSON body for PatchCommerceCaseRequest"),
-            },
+            title: "Update commerce case customer",
+            description: "Updates the customer data of a commerce case (e.g. corrected address or email).",
+            inputSchema: { commerceCaseId: id("Commerce case id"), customer },
+            annotations: { destructiveHint: false, idempotentHint: true },
         },
-        async ({ commerceCaseId, body }) => {
-            const api = new CommerceCaseApiClient(pcpClient.config);
-            await api.updateCommerceCaseRequest(pcpClient.merchantId, commerceCaseId, JSON.parse(body));
-            return textResult({ success: true });
+        async ({ commerceCaseId, customer }) => {
+            await pcp.commerceCases.updateCommerceCaseRequest(pcp.merchantId, commerceCaseId, { customer: customer as never });
+            return ok({ updated: true, commerceCaseId });
         },
     );
 }

@@ -1,112 +1,116 @@
 import express from "express";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { TokenManager } from "./auth/token-manager.js";
+import { loadConfig, AppConfig } from "./config.js";
 import { createPcpMcpServer } from "./server.js";
-import { verifyToken, PatsyUser } from "./auth/keycloak.js";
 import { PcpClient } from "./pcp/client.js";
+import { PatsyUser, ROLE_WRITE, verifyToken } from "./auth/keycloak.js";
 
-const PORT = parseInt(process.env.MCP_PORT || "3100");
-const INTERNAL_API_KEY = process.env.INTERNAL_API_KEY || "";
-const PCP_API_HOST = process.env.PCP_API_HOST || "";
+interface AuthResult {
+    user: PatsyUser;
+    canWrite: boolean;
+}
 
-const KEYCLOAK_URL = process.env.KEYCLOAK_URL || "https://authorize.patsy-dev.payone-office.de";
-const KEYCLOAK_REALM = process.env.KEYCLOAK_REALM || "patsy";
-const KEYCLOAK_CLIENT_ID = process.env.KEYCLOAK_CLIENT_ID || "pcp-mcp";
-const KEYCLOAK_CLIENT_SECRET = process.env.KEYCLOAK_CLIENT_SECRET || "";
+class AuthError extends Error {}
 
-const PCP_API_KEY = process.env.PCP_API_KEY || "";
-const PCP_API_SECRET = process.env.PCP_API_SECRET || "";
-const PCP_MERCHANT_ID = process.env.PCP_MERCHANT_ID || "";
-
-const app = express();
-app.use(express.json());
-
-async function authenticateRequest(authHeader: string | undefined): Promise<PatsyUser> {
+async function authenticate(config: AppConfig, authHeader: string | undefined): Promise<AuthResult> {
     if (!authHeader?.startsWith("Bearer ")) {
-        throw new Error("Missing or invalid Authorization header");
+        throw new AuthError("Missing or invalid Authorization header");
     }
-
     const token = authHeader.slice(7);
+    const serverAllowsWrite = config.accessMode === "write";
 
-    if (INTERNAL_API_KEY && token === INTERNAL_API_KEY) {
+    if (config.internalApiKey && token === config.internalApiKey) {
         return {
-            azp: "pcp-mcp",
-            sub: "pcp-api-key-user",
-            preferredUsername: "pcp-mcp-api-key",
-            fullName: "PCP MCP API Key User",
-            email: "",
-            roles: [],
-            groups: [],
+            user: {
+                azp: "pcp-mcp",
+                sub: "pcp-api-key-user",
+                preferredUsername: "pcp-mcp-api-key",
+                fullName: "PCP MCP API Key User",
+                email: "",
+                roles: [],
+                groups: [],
+            },
+            canWrite: serverAllowsWrite && config.apiKeyAccess === "write",
         };
     }
 
-    return verifyToken(token);
+    if (!config.keycloak.clientSecret) {
+        throw new AuthError("Invalid API key");
+    }
+
+    const user = await verifyToken(token).catch((e: unknown) => {
+        throw new AuthError(e instanceof Error ? e.message : "Invalid token");
+    });
+    return { user, canWrite: serverAllowsWrite && user.roles.includes(ROLE_WRITE) };
 }
 
-async function start() {
-    if (!PCP_API_KEY || !PCP_API_SECRET || !PCP_MERCHANT_ID) {
-        console.error("PCP_API_KEY, PCP_API_SECRET, and PCP_MERCHANT_ID must be set");
-        process.exit(1);
-    }
+function main() {
+    const config = loadConfig();
+    const pcp = new PcpClient(config.pcp);
 
-    const pcpClient = new PcpClient({
-        apiKey: PCP_API_KEY,
-        apiSecret: PCP_API_SECRET,
-        merchantId: PCP_MERCHANT_ID,
-        ...(PCP_API_HOST && { host: PCP_API_HOST }),
-    });
-
-    const mcpServer = createPcpMcpServer(pcpClient);
-
-    if (KEYCLOAK_CLIENT_SECRET) {
-        const tokenManager = new TokenManager({
-            keycloakUrl: KEYCLOAK_URL,
-            realm: KEYCLOAK_REALM,
-            clientId: KEYCLOAK_CLIENT_ID,
-            clientSecret: KEYCLOAK_CLIENT_SECRET,
-        });
-
-        console.info("Fetching initial token from Keycloak...");
-        await tokenManager.getToken();
-        console.info("Initial token obtained");
-    } else {
-        console.info("Keycloak not configured, skipping token fetch (API key auth only)");
-    }
+    const app = express();
+    app.use(express.json({ limit: "1mb" }));
 
     app.post("/mcp", async (req, res) => {
+        let auth: AuthResult;
         try {
-            const user = await authenticateRequest(req.headers.authorization);
-            console.info(`MCP request from: ${user.preferredUsername}`);
+            auth = await authenticate(config, req.headers.authorization);
+        } catch (error) {
+            console.warn("Auth failed:", error instanceof Error ? error.message : error);
+            res.status(401).json({ error: "Authentication failed" });
+            return;
+        }
 
-            const transport = new StreamableHTTPServerTransport({
-                sessionIdGenerator: undefined,
-            });
+        // Stateless mode: a fresh server + transport per request. Sharing one McpServer across
+        // concurrent requests is not supported by the SDK, and the tool set depends on the caller's rights.
+        const server = createPcpMcpServer({ pcp, config, user: auth.user, canWrite: auth.canWrite });
+        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+        res.on("close", () => {
+            void transport.close();
+            void server.close();
+        });
 
-            res.on("close", () => {
-                transport.close();
-            });
-
-            await mcpServer.connect(transport);
+        try {
+            await server.connect(transport);
             await transport.handleRequest(req, res, req.body);
         } catch (error) {
-            console.error("Auth error:", error);
-            res.status(401).json({ error: "Authentication failed" });
+            console.error("MCP request failed:", error);
+            if (!res.headersSent) {
+                res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: null });
+            }
         }
     });
+
+    // Stateless server: no SSE stream and no sessions to delete.
+    const methodNotAllowed = (_req: express.Request, res: express.Response) => {
+        res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null });
+    };
+    app.get("/mcp", methodNotAllowed);
+    app.delete("/mcp", methodNotAllowed);
 
     app.get("/health", (_req, res) => {
         res.json({
             status: "ok",
             service: "pcp-mcp",
+            environment: config.pcp.environment,
+            accessMode: config.accessMode,
         });
     });
 
-    app.listen(PORT, () => {
-        console.info(`PCP MCP Server listening on port ${PORT}`);
+    app.listen(config.port, () => {
+        console.info(
+            `PCP MCP Server listening on port ${config.port} ` +
+                `(PCP ${config.pcp.environment} @ ${config.pcp.host}, merchant ${config.pcp.merchantId}, access mode ${config.accessMode})`,
+        );
+        if (config.pcp.environment === "production" && config.accessMode === "write") {
+            console.warn("WARNING: write access against PRODUCTION is enabled. Money-moving tools are available.");
+        }
     });
 }
 
-start().catch((err) => {
-    console.error("Failed to start PCP MCP Service:", err);
+try {
+    main();
+} catch (err) {
+    console.error("Failed to start PCP MCP Service:", err instanceof Error ? err.message : err);
     process.exit(1);
-});
+}

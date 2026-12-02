@@ -6,54 +6,103 @@ import {
     ExtendedCheckoutStatus,
 } from "pcp-server-nodejs-sdk";
 
-export function buildCommerceCasesQuery(params: Record<string, unknown>): GetCommerceCasesQuery {
+export interface CommerceCaseFilter {
+    offset?: number;
+    size?: number;
+    fromDate?: string;
+    toDate?: string;
+    commerceCaseId?: string;
+    merchantReference?: string;
+    merchantCustomerId?: string;
+    includeCheckoutStatus?: string[];
+    includePaymentChannel?: string[];
+}
+
+export interface CheckoutFilter {
+    offset?: number;
+    size?: number;
+    fromDate?: string;
+    toDate?: string;
+    fromCheckoutAmount?: number;
+    toCheckoutAmount?: number;
+    fromOpenAmount?: number;
+    toOpenAmount?: number;
+    fromCollectedAmount?: number;
+    toCollectedAmount?: number;
+    fromCancelledAmount?: number;
+    toCancelledAmount?: number;
+    fromRefundAmount?: number;
+    toRefundAmount?: number;
+    fromChargebackAmount?: number;
+    toChargebackAmount?: number;
+    checkoutId?: string;
+    merchantReference?: string;
+    merchantCustomerId?: string;
+    includePaymentProductId?: number[];
+    includeCheckoutStatus?: string[];
+    includeExtendedCheckoutStatus?: string[];
+    includePaymentChannel?: string[];
+    paymentReference?: string;
+    paymentId?: string;
+    firstName?: string;
+    surname?: string;
+    email?: string;
+    phoneNumber?: string;
+    dateOfBirth?: string;
+    companyInformation?: string;
+    terminalId?: string;
+    reportingToken?: string;
+}
+
+export function buildCommerceCasesQuery(p: CommerceCaseFilter): GetCommerceCasesQuery {
     const q = new GetCommerceCasesQuery();
-    if (params.offset != null) q.setOffset(params.offset as number);
-    if (params.size != null) q.setSize(params.size as number);
-    if (params.fromDate != null) q.setFromDate(params.fromDate as string);
-    if (params.toDate != null) q.setToDate(params.toDate as string);
-    if (params.commerceCaseId != null) q.setCommerceCaseId(params.commerceCaseId as string);
-    if (params.merchantReference != null) q.setMerchantReference(params.merchantReference as string);
-    if (params.merchantCustomerId != null) q.setMerchantCustomerId(params.merchantCustomerId as string);
-    if (params.includeCheckoutStatus != null) q.setIncludeCheckoutStatus((params.includeCheckoutStatus as string[]).map((s) => s as StatusCheckout));
-    if (params.includePaymentChannel != null) q.setIncludePaymentChannel((params.includePaymentChannel as string[]).map((s) => s as PaymentChannel));
+    if (p.offset != null) q.setOffset(p.offset);
+    if (p.size != null) q.setSize(p.size);
+    if (p.fromDate != null) q.setFromDate(p.fromDate);
+    if (p.toDate != null) q.setToDate(p.toDate);
+    if (p.commerceCaseId != null) q.setCommerceCaseId(p.commerceCaseId);
+    if (p.merchantReference != null) q.setMerchantReference(p.merchantReference);
+    if (p.merchantCustomerId != null) q.setMerchantCustomerId(p.merchantCustomerId);
+    if (p.includeCheckoutStatus != null) q.setIncludeCheckoutStatus(p.includeCheckoutStatus.map((s) => s as StatusCheckout));
+    if (p.includePaymentChannel != null) q.setIncludePaymentChannel(p.includePaymentChannel.map((s) => s as PaymentChannel));
     return q;
 }
 
-export function buildCheckoutsQuery(params: Record<string, unknown>): GetCheckoutsQuery {
+export function buildCheckoutsQuery(p: CheckoutFilter): GetCheckoutsQuery {
     const q = new GetCheckoutsQuery();
-    if (params.offset != null) q.setOffset(params.offset as number);
-    if (params.size != null) q.setSize(params.size as number);
-    if (params.fromDate != null) q.setFromDate(params.fromDate as string);
-    if (params.toDate != null) q.setToDate(params.toDate as string);
-    if (params.fromCheckoutAmount != null) q.setFromCheckoutAmount(params.fromCheckoutAmount as number);
-    if (params.toCheckoutAmount != null) q.setToCheckoutAmount(params.toCheckoutAmount as number);
-    if (params.fromOpenAmount != null) q.setFromOpenAmount(params.fromOpenAmount as number);
-    if (params.toOpenAmount != null) q.setToOpenAmount(params.toOpenAmount as number);
-    if (params.fromCollectedAmount != null) q.setFromCollectedAmount(params.fromCollectedAmount as number);
-    if (params.toCollectedAmount != null) q.setToCollectedAmount(params.toCollectedAmount as number);
-    if (params.fromCancelledAmount != null) q.setFromCancelledAmount(params.fromCancelledAmount as number);
-    if (params.toCancelledAmount != null) q.setToCancelledAmount(params.toCancelledAmount as number);
-    if (params.fromRefundAmount != null) q.setFromRefundAmount(params.fromRefundAmount as number);
-    if (params.toRefundAmount != null) q.setToRefundAmount(params.toRefundAmount as number);
-    if (params.fromChargebackAmount != null) q.setFromChargebackAmount(params.fromChargebackAmount as number);
-    if (params.toChargebackAmount != null) q.setToChargebackAmount(params.toChargebackAmount as number);
-    if (params.checkoutId != null) q.setCheckoutId(params.checkoutId as string);
-    if (params.merchantReference != null) q.setMerchantReference(params.merchantReference as string);
-    if (params.merchantCustomerId != null) q.setMerchantCustomerId(params.merchantCustomerId as string);
-    if (params.includePaymentProductId != null) q.setIncludePaymentProductId(params.includePaymentProductId as number[]);
-    if (params.includeCheckoutStatus != null) q.setIncludeCheckoutStatus((params.includeCheckoutStatus as string[]).map((s) => s as StatusCheckout));
-    if (params.includeExtendedCheckoutStatus != null) q.setIncludeExtendedCheckoutStatus((params.includeExtendedCheckoutStatus as string[]).map((s) => s as ExtendedCheckoutStatus));
-    if (params.includePaymentChannel != null) q.setIncludePaymentChannel((params.includePaymentChannel as string[]).map((s) => s as PaymentChannel));
-    if (params.paymentReference != null) q.setPaymentReference(params.paymentReference as string);
-    if (params.paymentId != null) q.setPaymentId(params.paymentId as string);
-    if (params.firstName != null) q.setFirstName(params.firstName as string);
-    if (params.surname != null) q.setSurname(params.surname as string);
-    if (params.email != null) q.setEmail(params.email as string);
-    if (params.phoneNumber != null) q.setPhoneNumber(params.phoneNumber as string);
-    if (params.dateOfBirth != null) q.setDateOfBirth(params.dateOfBirth as string);
-    if (params.companyInformation != null) q.setCompanyInformation(params.companyInformation as string);
-    if (params.terminalId != null) q.setTerminalId(params.terminalId as string);
-    if (params.reportingToken != null) q.setReportingToken(params.reportingToken as string);
+    if (p.offset != null) q.setOffset(p.offset);
+    if (p.size != null) q.setSize(p.size);
+    if (p.fromDate != null) q.setFromDate(p.fromDate);
+    if (p.toDate != null) q.setToDate(p.toDate);
+    if (p.fromCheckoutAmount != null) q.setFromCheckoutAmount(p.fromCheckoutAmount);
+    if (p.toCheckoutAmount != null) q.setToCheckoutAmount(p.toCheckoutAmount);
+    if (p.fromOpenAmount != null) q.setFromOpenAmount(p.fromOpenAmount);
+    if (p.toOpenAmount != null) q.setToOpenAmount(p.toOpenAmount);
+    if (p.fromCollectedAmount != null) q.setFromCollectedAmount(p.fromCollectedAmount);
+    if (p.toCollectedAmount != null) q.setToCollectedAmount(p.toCollectedAmount);
+    if (p.fromCancelledAmount != null) q.setFromCancelledAmount(p.fromCancelledAmount);
+    if (p.toCancelledAmount != null) q.setToCancelledAmount(p.toCancelledAmount);
+    if (p.fromRefundAmount != null) q.setFromRefundAmount(p.fromRefundAmount);
+    if (p.toRefundAmount != null) q.setToRefundAmount(p.toRefundAmount);
+    if (p.fromChargebackAmount != null) q.setFromChargebackAmount(p.fromChargebackAmount);
+    if (p.toChargebackAmount != null) q.setToChargebackAmount(p.toChargebackAmount);
+    if (p.checkoutId != null) q.setCheckoutId(p.checkoutId);
+    if (p.merchantReference != null) q.setMerchantReference(p.merchantReference);
+    if (p.merchantCustomerId != null) q.setMerchantCustomerId(p.merchantCustomerId);
+    if (p.includePaymentProductId != null) q.setIncludePaymentProductId(p.includePaymentProductId);
+    if (p.includeCheckoutStatus != null) q.setIncludeCheckoutStatus(p.includeCheckoutStatus.map((s) => s as StatusCheckout));
+    if (p.includeExtendedCheckoutStatus != null)
+        q.setIncludeExtendedCheckoutStatus(p.includeExtendedCheckoutStatus.map((s) => s as ExtendedCheckoutStatus));
+    if (p.includePaymentChannel != null) q.setIncludePaymentChannel(p.includePaymentChannel.map((s) => s as PaymentChannel));
+    if (p.paymentReference != null) q.setPaymentReference(p.paymentReference);
+    if (p.paymentId != null) q.setPaymentId(p.paymentId);
+    if (p.firstName != null) q.setFirstName(p.firstName);
+    if (p.surname != null) q.setSurname(p.surname);
+    if (p.email != null) q.setEmail(p.email);
+    if (p.phoneNumber != null) q.setPhoneNumber(p.phoneNumber);
+    if (p.dateOfBirth != null) q.setDateOfBirth(p.dateOfBirth);
+    if (p.companyInformation != null) q.setCompanyInformation(p.companyInformation);
+    if (p.terminalId != null) q.setTerminalId(p.terminalId);
+    if (p.reportingToken != null) q.setReportingToken(p.reportingToken);
     return q;
 }

@@ -1,54 +1,107 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { PcpClient } from "../pcp/client.js";
-import { PaymentInformationApiClient } from "pcp-server-nodejs-sdk";
-
-function textResult(data: unknown) {
-    return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
-}
+import { assertAmountLimit, GuardError, ok, preview, readTool, ToolContext, writeTool } from "./common.js";
+import { confirmField, currencyCode, id, minorAmount, operationReference } from "./schemas.js";
+import { loadCheckout, resolveCaseId } from "../pcp/lookup.js";
+import { compactPaymentInformation, formatMoney } from "../pcp/format.js";
 
 const scope = {
-    commerceCaseId: z.string(),
-    checkoutId: z.string(),
+    checkoutId: id("Checkout id"),
+    commerceCaseId: id("Commerce case id").optional().describe("Optional, resolved automatically"),
 };
 
-export function registerPaymentInformationTools(server: McpServer, pcpClient: PcpClient): void {
-    server.registerTool(
+export function registerPaymentInformationTools(server: McpServer, ctx: ToolContext): void {
+    const { pcp } = ctx;
+
+    writeTool(
+        server,
+        ctx,
         "create_payment_information",
         {
-            description: "Create payment information for a checkout.",
-            inputSchema: { ...scope, body: z.string().describe("JSON body for PaymentInformationRequest") },
+            title: "Record external payment",
+            description:
+                "Records a payment that happened outside the Commerce Platform on a checkout, e.g. a POS terminal " +
+                "transaction, cash, or a payment processed by another provider. Moves no money itself.",
+            inputSchema: {
+                ...scope,
+                amount: minorAmount,
+                currencyCode,
+                type: z.enum(["SALE", "RESERVATION", "CAPTURE", "REFUND", "REVERSAL", "CHARGEBACK", "CHARGEBACK_REVERSAL", "CREDIT_NOTE", "DEBIT_NOTE"]).default("SALE"),
+                paymentChannel: z.enum(["ECOMMERCE", "POS"]).default("POS"),
+                paymentProductId: z.number().int().min(0).describe("Payment product id of the external payment"),
+                merchantReference: z.string().optional().describe("Reference from the terminal / external system"),
+            },
+            annotations: { destructiveHint: false },
         },
-        async ({ commerceCaseId, checkoutId, body }) => {
-            const api = new PaymentInformationApiClient(pcpClient.config);
-            const result = await api.createPaymentInformation(pcpClient.merchantId, commerceCaseId, checkoutId, JSON.parse(body));
-            return textResult(result);
+        async ({ checkoutId, commerceCaseId, amount, currencyCode, type, paymentChannel, paymentProductId, merchantReference }) => {
+            const caseId = await resolveCaseId(pcp, checkoutId, commerceCaseId);
+            const result = await pcp.paymentInformation.createPaymentInformation(pcp.merchantId, caseId, checkoutId, {
+                amountOfMoney: { amount, currencyCode },
+                type: type as never,
+                paymentChannel: paymentChannel as never,
+                paymentProductId,
+                ...(merchantReference ? { merchantReference } : {}),
+            });
+            return ok(compactPaymentInformation(result));
         },
     );
 
-    server.registerTool(
+    readTool(
+        server,
         "get_payment_information",
         {
-            description: "Get payment information by ID.",
-            inputSchema: { ...scope, paymentInformationId: z.string() },
+            title: "Get payment information",
+            description: "Details and events of a recorded external payment (payment information).",
+            inputSchema: { ...scope, paymentInformationId: id("Payment information id") },
         },
-        async ({ commerceCaseId, checkoutId, paymentInformationId }) => {
-            const api = new PaymentInformationApiClient(pcpClient.config);
-            const result = await api.getPaymentInformation(pcpClient.merchantId, commerceCaseId, checkoutId, paymentInformationId);
-            return textResult(result);
+        async ({ checkoutId, commerceCaseId, paymentInformationId }) => {
+            const caseId = await resolveCaseId(pcp, checkoutId, commerceCaseId);
+            const result = await pcp.paymentInformation.getPaymentInformation(pcp.merchantId, caseId, checkoutId, paymentInformationId);
+            return ok(compactPaymentInformation(result));
         },
     );
 
-    server.registerTool(
+    writeTool(
+        server,
+        ctx,
         "refund_payment_information",
         {
-            description: "Refund via payment information.",
-            inputSchema: { ...scope, paymentInformationId: z.string(), body: z.string().describe("JSON body for PaymentInformationRefundRequest") },
+            title: "Refund external payment",
+            description:
+                "Refunds a payment recorded as payment information (e.g. a POS card payment). For girocard/SEPA the " +
+                "account holder is required. Two-step: preview first, confirm=true after approval.",
+            inputSchema: {
+                ...scope,
+                paymentInformationId: id("Payment information id"),
+                amount: minorAmount,
+                currencyCode: currencyCode.optional().describe("Defaults to the checkout currency"),
+                merchantReference: operationReference,
+                accountHolder: z.string().optional().describe("Required for refunds via credit transfer (girocard, SEPA)"),
+                confirm: confirmField,
+            },
         },
-        async ({ commerceCaseId, checkoutId, paymentInformationId, body }) => {
-            const api = new PaymentInformationApiClient(pcpClient.config);
-            const result = await api.refundPaymentInformation(pcpClient.merchantId, commerceCaseId, checkoutId, paymentInformationId, JSON.parse(body));
-            return textResult(result);
+        async ({ checkoutId, commerceCaseId, paymentInformationId, amount, currencyCode, merchantReference, accountHolder, confirm }) => {
+            const checkout = await loadCheckout(pcp, checkoutId, commerceCaseId);
+            const pi = (checkout.paymentInformation ?? []).find((p) => p.paymentInformationId === paymentInformationId);
+            if (!pi) throw new GuardError(`Payment information ${paymentInformationId} does not belong to checkout ${checkoutId}`);
+            const currency = currencyCode ?? checkout.amountOfMoney?.currencyCode ?? "EUR";
+            assertAmountLimit(ctx, amount, currency);
+
+            if (!confirm) {
+                return preview("refund external payment", {
+                    environment: pcp.environment,
+                    checkout: checkout.references?.merchantReference ?? checkoutId,
+                    amount: formatMoney(amount, currency),
+                    payment: compactPaymentInformation(pi),
+                });
+            }
+
+            const result = await pcp.paymentInformation.refundPaymentInformation(pcp.merchantId, checkout.commerceCaseId!, checkoutId, paymentInformationId, {
+                amountOfMoney: { amount, currencyCode: currency },
+                references: { merchantReference },
+                ...(accountHolder ? { accountHolder } : {}),
+            });
+            return ok({ executed: true, result });
         },
     );
 }

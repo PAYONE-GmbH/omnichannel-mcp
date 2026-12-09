@@ -1,6 +1,6 @@
 {
   "name": "@payone/pcp-mcp-service",
-  "version": "26.11.2-ProgressivePlunge",
+  "version": "26.12.2-LawlessLast",
   "type": "module",
   "scripts": {
     "build": "tsc",

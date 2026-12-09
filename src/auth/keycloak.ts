@@ -1,8 +1,8 @@
 import jwt, { JwtHeader, JwtPayload, SigningKeyCallback } from "jsonwebtoken";
 import jwksClient from "jwks-rsa";
 
-const KEYCLOAK_URL = process.env.KEYCLOAK_URL;
-const KEYCLOAK_REALM = process.env.KEYCLOAK_REALM;
+const KEYCLOAK_URL = process.env.KEYCLOAK_URL || "https://authorize.patsy-dev.payone-office.de";
+const KEYCLOAK_REALM = process.env.KEYCLOAK_REALM || "patsy";
 
 const ISSUER = `${KEYCLOAK_URL}/realms/${KEYCLOAK_REALM}`;
 const JWKS_URI = `${ISSUER}/protocol/openid-connect/certs`;
